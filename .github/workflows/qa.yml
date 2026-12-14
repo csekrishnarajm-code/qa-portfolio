@@ -1,0 +1,78 @@
+name: QA tests
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+  workflow_dispatch:
+
+jobs:
+  cpp-unit-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Build
+        working-directory: cpp-unit-tests
+        run: |
+          cmake -S . -B build -DCMAKE_BUILD_TYPE=Debug
+          cmake --build build
+      - name: Run the unit tests
+        working-directory: cpp-unit-tests
+        run: ctest --test-dir build --output-on-failure
+
+  api-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - name: Get the DoodhDiary source
+        uses: actions/checkout@v4
+        with:
+          repository: csekrishnarajm-code/doodhdiary
+          path: app
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: 10.0.x
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Start DoodhDiary in demo mode
+        run: |
+          cd app
+          ASPNETCORE_ENVIRONMENT=Development nohup dotnet run --no-launch-profile \
+            --project src/DoodhDiary.Web --urls http://127.0.0.1:5080 > ../server.log 2>&1 &
+          for i in $(seq 1 90); do
+            if curl -sf http://127.0.0.1:5080/api/health; then echo; echo "App is up"; exit 0; fi
+            sleep 1
+          done
+          echo "App did not start"; cat ../server.log; exit 1
+      - name: Install test tools
+        run: pip install -r api-tests/pytest/requirements.txt
+      - name: Run the API tests
+        working-directory: api-tests/pytest
+        run: python -m pytest -q
+      - name: Run the Postman collection with Newman
+        run: |
+          npm install -g newman
+          newman run api-tests/postman/DoodhDiary.postman_collection.json \
+            -e api-tests/postman/DoodhDiary.local.postman_environment.json
+
+  ui-tests:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - name: Install test tools
+        run: pip install -r ui-tests/requirements.txt
+      - name: Run the Selenium tests on saucedemo.com
+        working-directory: ui-tests
+        env:
+          HEADLESS: "1"
+        run: python -m pytest -m saucedemo -q
+      - name: Keep screenshots of failed tests
+        if: failure()
+        uses: actions/upload-artifact@v4
+        with:
+          name: ui-failure-screenshots
+          path: ui-tests/screenshots
